@@ -1,0 +1,78 @@
+name: Sync & Deploy
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force_deploy:
+        description: "即使无更新也强制部署"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-deploy
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync upstream
+        run: |
+          git config user.name "auto-sync-bot"
+          git config user.email "auto-sync@users.noreply.github.com"
+          git remote add upstream https://github.com/water649/MioWatery.git 2>/dev/null || true
+          git fetch upstream main
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "已是最新: $(git log --oneline -1)"
+            echo "CHANGED=0" >> $GITHUB_ENV
+            exit 0
+          fi
+          echo "上游新提交:"
+          git log --oneline HEAD..upstream/main | head -20
+          set +e
+          git merge upstream/main --no-edit
+          RC=$?
+          set -e
+          if [ $RC -ne 0 ]; then
+            echo "--- 冲突文件 ---"
+            git diff --name-only --diff-filter=U
+            for f in $(git diff --name-only --diff-filter=U); do
+              case "$f" in
+                icon-*.png|apple-touch-icon.png)
+                  git checkout --ours -- "$f"; git add "$f"; echo "保留我方图标: $f" ;;
+                *)
+                  echo "::error::非图标文件冲突: $f"; exit 1 ;;
+              esac
+            done
+            git commit --no-edit
+          fi
+          echo "CHANGED=1" >> $GITHUB_ENV
+
+      - name: Push to fork
+        if: env.CHANGED == '1'
+        run: git push origin HEAD:main
+
+      - name: Prepare dist
+        if: env.CHANGED == '1' || inputs.force_deploy
+        run: |
+          mkdir -p dist
+          rsync -a --exclude=.git --exclude=dist --exclude=.github ./ dist/
+          echo "--- dist 文件 ---"
+          find dist -type f | sort
+
+      - name: Deploy to Cloudflare Pages
+        if: env.CHANGED == '1' || inputs.force_deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=miowatery --branch=main --commit-dirty=true
