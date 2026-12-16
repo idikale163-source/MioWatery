@@ -8639,15 +8639,16 @@ const neCfg=()=>msM().ne||{};
 const neOn=()=>{const c=neCfg();return !!(c.base&&c.cookie)};
 const provOn=()=>msProv()==='ne'?neOn():qqOn();
 const msOnline=t=>!!t&&(t.src==='qq'||t.src==='ne');
+let neSeq=0;
 const msSleep=ms=>new Promise(z=>setTimeout(z,ms));
 async function neApi(path,body,opt){
  const c=neCfg();opt=opt||{};
  const base=String(opt.base||c.base||'').replace(/\/+$/,'');if(!base)throw new Error('还没有填写网易云接口地址');
- const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),25000);
+ const ctl=new AbortController(),to=setTimeout(()=>ctl.abort(),opt.timeout||25000);
  try{
   const b=Object.assign({},body||{});if(!opt.noCookie&&c.cookie)b.cookie=c.cookie;b.timestamp=Date.now();if(c.cnip!==false)b.randomCNIP='true'; // 部署在海外（如 Vercel）时用国内随机 IP 请求网易云
   const fd=new URLSearchParams();Object.keys(b).forEach(k=>fd.append(k,String(b[k])));
-  const r=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:fd.toString(),signal:ctl.signal});
+  const r=await fetch(base+path+'?timestamp='+(Date.now()*10+(neSeq++%10)),{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:fd.toString(),signal:ctl.signal});
   let j=null;try{j=await r.json()}catch(e){}
   if(!r.ok){const m=j&&(j.message||j.msg);throw new Error(r.status===301||(j&&j.code===301)?'网易云登录已失效，请重新登录':(typeof m==='string'&&m?m:'请求失败 '+r.status))}
   return j||{}
@@ -8673,9 +8674,10 @@ async function nePlaylistAll(id,cap){
  return out
 }
 async function neSongUrl(id){
- let r=await neApi('/song/url/v1',{id,level:'exhigh'}),d=r.data&&r.data[0];
- if(!d||!d.url){r=await neApi('/song/url',{id});d=r.data&&r.data[0]}
- if(!d||!d.url)throw new Error('这首歌暂时没有音源（可能是 VIP 或版权限制）');
+ let d=null,err=null;
+ try{const r=await neApi('/song/url/v1',{id,level:'exhigh'},{timeout:12000});d=r.data&&r.data[0]}catch(e){err=e}
+ if(!d||!d.url){try{const r=await neApi('/song/url',{id},{timeout:12000});d=r.data&&r.data[0]}catch(e){err=err||e}}
+ if(!d||!d.url)throw err||new Error('这首歌暂时没有音源（可能是 VIP 或版权限制）');
  if(d.freeTrialInfo)toast('VIP 歌曲，仅能试听片段');
  return neHttps(d.url)
 }
@@ -8973,14 +8975,24 @@ function msNP(){
 function msRender(){
  const root=$('#ms-root'),v=$('#v-music');if(!root||!v||!v.classList.contains('on'))return;
  const old=root.querySelector('.ms-sc'),y=(old&&!MS.reset)?old.scrollTop:0,keepHs=!MS.reset;
- const hs=[...root.querySelectorAll('.ms-hs')].map(e=>e.scrollLeft);MS.reset=0;
+ const hs=[...root.querySelectorAll('.ms-hs')].map(e=>e.scrollLeft);const rst=MS.reset;MS.reset=0;
  const srch=MS.tab===1&&MS.searching;let top;
  if(srch)top='';
  else if(MS.tab===3&&MS.sub)top=`<div class="ms-top"><button class="ms-c" data-ms-subback aria-label="返回">${rpSvg('bk')}</button><h1 class="sub">${esc(MS.sub.title)}</h1>${msAvs()}</div>`;
  else top=`<div class="ms-top"><h1 data-back>${['主页','新发现','广播','资料库'][MS.tab]}</h1>${MS.tab===3?`<div class="ms-pill"><button type="button" class="ms-deco" tabindex="-1" aria-hidden="true">${rpSvg('lpa')}</button><button data-ms-act="more" aria-label="更多">${rpSvg('dots')}</button></div>`:''}${msAvs()}</div>`;
  const body=[msHome,srch?msDiscover:msBrowse,msHome,msLibrary][MS.tab]();
  const T=[['hm','首页'],['gd','新发现'],['rd','广播'],['lb','资料库']];
- root.innerHTML=`${top}<div class="ms-sc${srch?' srch':''}">${body}</div>${msMini()}<div class="ms-tabs"><div class="ms-nav">${T.map((t,i)=>i===2?'':`<button data-ms-tab="${i}"${i===MS.tab&&!srch?' class="on"':''}>${rpSvg(t[0],(t[0]==='hm'&&i===MS.tab&&!srch)||t[0]==='gd')}${t[1]}</button>`).join('')}</div><button class="ms-se${srch?' on':''}" data-ms-tab="1" data-ms-focus aria-label="搜索">${rpSvg('se')}</button></div>${MS.detail?msNP():''}`;
+ const nh=`${top}<div class="ms-sc${srch?' srch':''}">${body}</div>${msMini()}<div class="ms-tabs"><div class="ms-nav">${T.map((t,i)=>i===2?'':`<button data-ms-tab="${i}"${i===MS.tab&&!srch?' class="on"':''}>${rpSvg(t[0],(t[0]==='hm'&&i===MS.tab&&!srch)||t[0]==='gd')}${t[1]}</button>`).join('')}</div><button class="ms-se${srch?' on':''}" data-ms-tab="1" data-ms-focus aria-label="搜索">${rpSvg('se')}</button></div>${MS.detail?msNP():''}`;
+ /* 只替换真正变化的区块，列表封面等没变的部分不动，避免整页重建造成的闪烁 */
+ {const tmp=document.createElement('div');tmp.innerHTML=nh;
+  const nb=[...tmp.children],old=new Map([...root.children].map(e=>[e.className,e]));
+  if(!rst&&old.size&&old.size===root.children.length&&nb.every(n=>n.className)){
+   let prev=null;
+   nb.forEach(n=>{const o=old.get(n.className);
+    if(o){let cur=o;if(o.outerHTML!==n.outerHTML){o.replaceWith(n);cur=n}old.delete(n.className);prev=cur}
+    else{if(prev)prev.after(n);else root.prepend(n);prev=n}});
+   old.forEach(o=>o.remove())
+  }else root.innerHTML=nh}
  const sc=root.querySelector('.ms-sc');if(sc)sc.scrollTop=y;
  if(keepHs)root.querySelectorAll('.ms-hs').forEach((e,i)=>{if(hs[i])e.scrollLeft=hs[i]});
  msProgress();
@@ -9001,12 +9013,14 @@ async function msPlay(list,i){
    MS.alt={id:t.id,proxy:qqBase()+r.url,tried:!r.direct};url=r.direct||MS.alt.proxy;msLoadLyric(t)
   }
   else if(t.src==='ne'){
-   if(!MS.unlocked){MS.unlocked=1;MS.unlocking=true;unlocked=true;MSA.src=MS_SILENT;MSA.play().catch(()=>{})}
-   const u=await neSongUrl(t.nid);
+   MS.unlocked=1;MS.unlocking=true;unlocked=true;MSA.src=MS_SILENT;MSA.play().catch(()=>{}); // 每次切歌都先停掉旧歌（同时保住 iOS 的播放权限）
+   MS.playing=true;msRender();
+   const slow=setTimeout(()=>{if(MS.cur===t)toast('歌曲加载中…')},1800);
+   let u;try{u=await neSongUrl(t.nid)}finally{clearTimeout(slow)}
    if(MS.cur!==t)return;
    url=u;msLoadLyric(t)
   }
- }catch(e){MS.unlocking=false;toast(e.message);return}
+ }catch(e){if(MS.cur!==t)return;MS.unlocking=false;toast(e.message);return}
  MS.unlocking=false;
  if(!url)return toast('这首歌没有可播放的音源');
  MSA.src=url;
@@ -9146,8 +9160,8 @@ async function msLinkImport(){
 }
 const msImport=()=>msSheetW([{label:'从文件导入',run:msFilePick},{label:'从链接导入',run:msLinkImport},{label:'取消'}]);
 const msLibMore=()=>msSheetW([{label:'登录音乐账号（当前：'+msProvName()+'）',run:msLoginPick},{label:msProvName()+' 连接设置',run:msProvSetup},{label:'从文件导入',run:msFilePick},{label:'从链接导入',run:msLinkImport},{label:'清空资料库',danger:1,run:async()=>{if(!(await msConfirm('清空资料库？','导入的文件也会一起删除。')))return;msM().lib.forEach(o=>{if(o.src==='file')msDel(o.fileKey).catch(()=>{})});msM().lib=[];save();MS.sub=null;msRender()}},{label:'取消'}]);
-MSA.addEventListener('play',()=>{MS.playing=true;msRender()});
-MSA.addEventListener('pause',()=>{MS.playing=false;msRender()});
+MSA.addEventListener('play',()=>{MS.playing=true;if(!MS.unlocking)msRender()});
+MSA.addEventListener('pause',()=>{if(MS.unlocking)return;MS.playing=false;msRender()});
 MSA.addEventListener('ended',()=>{if(MS.unlocking)return;msNext(1,true)});
 MSA.addEventListener('error',async()=>{
  if(!MSA.src||MS.unlocking||MSA.src===MS_SILENT)return;
